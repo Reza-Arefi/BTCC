@@ -12,8 +12,8 @@
 authoritative_runtime_config: binance_btc_bot/config/binance_bot.yaml
 
 production:
-  config_version: "F4H_X16_S65_N6_v1"
-  previous_version: "TRN4_E2_S65_N4_WKND_v1"
+  config_version: "F4H_X16_S65_N6_C98_v1"
+  previous_version: "F4H_X16_S65_N6_v1"
   strategy: F4H
   entry_profile: e2
   threshold: 0.65
@@ -27,23 +27,24 @@ production:
     lookback_bars: 400
     entry_window_min: 30         # only act within 30 min after each 4h close
   f4h:
-    stop_loss: 0.25              # 25%
-    take_profit: 0.30            # 30% fixed (OCO TAKE_PROFIT, no trailingDelta)
+    stop_loss: 0.20              # 20% on NEW trades; open trades keep their entry OCO
+    take_profit: 0.20            # 20% fixed (OCO TAKE_PROFIT, no trailingDelta)
     max_hold_hours: 120          # 5 days, then cancel OCO + market sell (TIME_EXIT)
   same_symbol_cooldown_minutes: 120
   entry_blackout: null           # no weekend block
   safety_manager:
-    defensive_mode: false        # -2%/-3% defensive rules are incompatible with a 25% stop
+    defensive_mode: false        # -2%/-3% defensive rules are incompatible with a 20% stop
     consecutive_sl_halt: 2
   portfolio:
     max_simultaneous_trades: 6
-    allocation_per_trade: 0.1666
+    deploy_fraction: 0.98        # 2% of total BTC equity stays undeployed
+    allocation_per_trade: 0.16333333333333333  # 0.98 / 6 of total BTC equity, new trades only
   live_trading_enabled_default: false
   dry_run_default: true
   note: >
     MEXC H23 bot is a separate BTC_USD COIN-M product and is NOT this strategy.
-    ALT/BTC E2 S>=0.65 on closed 4h bars + F4H SL25/TP30/5d, N=6 x 1/6, runs on
-    Binance spot (this config).
+    ALT/BTC E2 S>=0.65 on closed 4h bars. New trades: F4H SL20/TP20/5d,
+    size = 0.98 × total BTC equity / 6. See binance_btc_bot/docs/COMPOUNDING_SIZE.md.
 
 safety:
   require_env_LIVE_TRADING_ENABLED: true
@@ -65,4 +66,4 @@ validated_fingerprint:
   trades: 867
   win_rate: 0.466
   positive_months: "23/36"
-  caveat: "Tuned on the last 7 months; the 17 months never used in tuning returned +108% (DD -28.9%). Expect long flat/underwater stretches (longest 331 days)."
+  caveat: "Tuned on the last 7 months; the 17 months never used in tuning returned +108% (DD -28.9%). Expect long flat/underwater stretches (longest 331 days). Live since 2026-12-17 uses SL 20% / TP 20% and size 0.98×equity/6; those numbers above are the prior SL 25% / TP 30% research, not this book."

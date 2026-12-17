@@ -16,7 +16,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from binance_btc_bot.accounting.equity import compute_equity_btc, worked_risk_example
-from binance_btc_bot.config_loader import is_live_trading_enabled, load_config
+from binance_btc_bot.config_loader import (
+    PRODUCTION_ALLOC,
+    PRODUCTION_MAX_LOSS,
+    PRODUCTION_MAX_TRADES,
+    PRODUCTION_TOTAL_CAP,
+    is_live_trading_enabled,
+    load_config,
+)
 from binance_btc_bot.credentials import load_binance_credentials_from_env
 from binance_btc_bot.exchange.binance import BinanceAPIError, BinanceExchange
 from binance_btc_bot.exchange.base import AccountSnapshot, Balance
@@ -643,7 +650,18 @@ class PreflightRunner:
         max_n = pm.max_simultaneous_trades
         alloc = float(pm.allocation_per_trade)
         total = float(pm.max_total_allocation)
-        if max_n == 8:
+        compound_ok = (
+            max_n == PRODUCTION_MAX_TRADES
+            and abs(alloc - PRODUCTION_ALLOC) < 1e-12
+            and abs(total - PRODUCTION_TOTAL_CAP) < 1e-12
+        )
+        if compound_ok:
+            report.add(
+                "6-slot configuration",
+                "PASS",
+                f"max_simultaneous_trades={max_n} alloc={alloc:.6f} cap={total}",
+            )
+        elif max_n == 8:
             report.add("8-slot configuration", "PASS", f"max_simultaneous_trades={max_n}")
         elif max_n == 3:
             report.add("3-slot configuration", "PASS", f"max_simultaneous_trades={max_n}")
@@ -653,17 +671,25 @@ class PreflightRunner:
             report.add(
                 "Portfolio slots",
                 "WARN",
-                f"max={max_n} (expected 1, 3, or 8)",
+                f"max={max_n} (expected {PRODUCTION_MAX_TRADES}, 1, 3, or 8)",
             )
-        if abs(alloc - 0.125) < 1e-12:
+        if compound_ok:
+            report.add(
+                "98% compounding allocation",
+                "PASS",
+                f"{max_n} × {alloc:.6f} = {total} of total BTC equity",
+            )
+        elif abs(alloc - 0.125) < 1e-12:
             report.add("12.5% allocation", "PASS", f"{max_n} × 12.5% planned")
         else:
-            report.add("12.5% allocation", "FAIL", f"alloc={alloc}")
+            report.add("Allocation", "FAIL", f"alloc={alloc}")
 
         prod8_ok = max_n == 8 and abs(alloc - 0.125) < 1e-12 and abs(total - 1.0) < 1e-12
         oneshot_ok = max_n == 1 and abs(alloc - 0.125) < 1e-12
         legacy3_ok = max_n == 3 and abs(alloc - 0.125) < 1e-12 and abs(total - 0.375) < 1e-12
-        if prod8_ok:
+        if compound_ok:
+            report.add("Portfolio", "PASS", "max=6 alloc=0.98/6 total_cap=98%")
+        elif prod8_ok:
             report.add("Portfolio", "PASS", "max=8 alloc=12.5% total_cap=100%")
         elif oneshot_ok:
             report.add("Portfolio", "PASS", "max=1 alloc=12.5%")
@@ -678,7 +704,16 @@ class PreflightRunner:
 
     def _check_risk(self, report: PreflightReport, engine: Any) -> None:
         risk = (self.cfg.get("risk") or {}).get("max_loss_per_trade")
-        if abs(float(risk) - 0.005) < 1e-12:
+        if abs(float(risk) - PRODUCTION_MAX_LOSS) < 1e-12:
+            report.add(
+                "Stop-loss risk ceiling",
+                "PASS",
+                f"max_loss_per_trade={PRODUCTION_MAX_LOSS} = full-size notional × 20% stop, "
+                "not a 0.5% stop distance",
+                example=report.risk_example,
+            )
+            report.add("Risk", "PASS", "planned loss capped at the 20% stop; no leverage")
+        elif abs(float(risk) - 0.005) < 1e-12:
             report.add(
                 "0.5% risk ceiling",
                 "PASS",
@@ -687,7 +722,7 @@ class PreflightRunner:
             )
             report.add("Risk", "PASS", "0.5% loss ceiling; no leverage")
         else:
-            report.add("0.5% risk ceiling", "FAIL", f"got {risk}")
+            report.add("Risk ceiling", "FAIL", f"got {risk}")
             report.add("Risk", "FAIL", f"got {risk}")
 
     def _check_notifications(self, report: PreflightReport, engine: Any) -> None:

@@ -11,7 +11,10 @@ import pandas as pd
 import pytest
 
 from btcc.series.relative import build_alt_btc
-from binance_btc_bot.exchange.base import SymbolInfo
+from binance_btc_bot.accounting.equity import alt_prices_from_btc_book, compute_equity_btc
+from binance_btc_bot.config_loader import PRODUCTION_ALLOC, PRODUCTION_MAX_LOSS
+from binance_btc_bot.exchange.base import AccountSnapshot, Balance, SymbolInfo
+from binance_btc_bot.risk.sizing import size_position
 from binance_btc_bot.execution.engine import BinanceBotEngine
 from binance_btc_bot.execution.protection_requests import build_t1_oco_request_params
 from binance_btc_bot.portfolio.manager import PortfolioManager
@@ -102,11 +105,64 @@ def test_f4h_maps_to_fixed_take_profit_oco():
     assert m.mode == "OCO_FIXED_TAKE_PROFIT_PLUS_STOP_LOSS"
     assert m.request.above_type == "TAKE_PROFIT" and m.request.below_type == "STOP_LOSS"
     assert m.request.above_trailing_delta == 0
-    assert m.activation_price == pytest.approx(0.052, abs=1e-6)
-    assert m.initial_stop_price == pytest.approx(0.030, abs=1e-6)
+    assert m.activation_price == pytest.approx(0.048, abs=1e-6)
+    assert m.initial_stop_price == pytest.approx(0.032, abs=1e-6)
     params = build_t1_oco_request_params(strategy=f4h, symbol="ETHBTC", entry_price=0.04, quantity=1.0,
                                          symbol_info=_meta(), list_client_order_id="t_x")["params"]
     assert "aboveTrailingDelta" not in params
+
+
+def test_new_trade_size_is_98pct_equity_over_six_slots():
+    equity = 0.01
+    f4h = get_strategy("F4H")
+    decision = size_position(
+        equity_btc=equity,
+        available_btc=equity,
+        price_alt_btc=1e-4,
+        strategy=f4h,
+        meta=_meta(),
+        max_loss_per_trade=PRODUCTION_MAX_LOSS,
+        max_allocation_pct=PRODUCTION_ALLOC,
+        open_exposure_pct=0.0,
+        max_aggregate_exposure=0.98,
+        fee_buffer_pct=0.0,
+    )
+    assert decision.ok, decision.reason
+    assert decision.notional_btc == pytest.approx(0.98 * equity / 6, rel=1e-4)
+    assert decision.planned_loss_btc == pytest.approx(decision.notional_btc * 0.20, rel=1e-6)
+    assert decision.planned_loss_btc <= equity * PRODUCTION_MAX_LOSS + 1e-12
+
+
+def test_open_alt_is_inside_equity_and_free_btc_only_caps_the_order():
+    acct = AccountSnapshot(
+        balances={
+            "BTC": Balance("BTC", 0.0004, 0.0),
+            "ETH": Balance("ETH", 3.2, 0.0),
+        }
+    )
+    prices = alt_prices_from_btc_book({"ETHBTC": 0.003, "BTCUSDT": 100_000.0}, ["ETHBTC"])
+    eq = compute_equity_btc(acct, btc_usdt=100_000.0, alt_prices_btc=prices)
+    assert eq.total_equity_btc == pytest.approx(0.0004 + 3.2 * 0.003)
+    assert eq.available_btc == pytest.approx(0.0004)
+    # Target uses total equity. Free BTC is only a cap, so this order is smaller.
+    target = 0.98 * eq.total_equity_btc / 6
+    assert target > eq.available_btc
+    decision = size_position(
+        equity_btc=eq.total_equity_btc,
+        available_btc=eq.available_btc,
+        price_alt_btc=0.003,
+        strategy=get_strategy("F4H"),
+        meta=_meta(),
+        max_loss_per_trade=PRODUCTION_MAX_LOSS,
+        max_allocation_pct=PRODUCTION_ALLOC,
+        open_exposure_pct=0.0,
+        max_aggregate_exposure=0.98,
+        fee_buffer_pct=0.0,
+    )
+    assert decision.ok, decision.reason
+    assert decision.requested_notional_btc == pytest.approx(target, rel=1e-6)
+    assert decision.notional_btc <= eq.available_btc + 1e-12
+    assert decision.notional_btc < target
 
 
 def test_trailing_strategies_still_send_trailing_delta():

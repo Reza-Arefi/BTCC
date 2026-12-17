@@ -4,13 +4,16 @@ HARD RULES
 ----------
 * Default on-disk YAML stays LIVE=false / DRY_RUN=true.
 * LIVE-3 target overlay: LIVE=true, DRY_RUN=false, F4H, NONE, max=6,
-  allocation 16.66%, total cap 100%, E2 S>=0.65 NEW_CROSS, no entry blackout.
+  each new trade 0.98/6 of total BTC equity, 2% undeployed, E2 S>=0.65 NEW_CROSS,
+  no entry blackout.
 * Preflight never places real orders and never auto-arms.
 * Arm only via --live3-arm --authorize-live after LIVE_3_PREFLIGHT=PASS
   with BINANCE_LIVE3_AUTHORIZED=true.
 * Entry: E2 signed S on 4h ALT/BTC bars built from 1m legs (15m factor lookbacks = x16 in time),
   NEW CROSS into S >= 0.65 on a closed 4h bar (previous bar < 0.65), 2h same-symbol cooldown.
-* Live F4H is a fixed OCO: SL 25%, TAKE_PROFIT +30% (no trailingDelta), market close after 5 days.
+* Live F4H new entries are a fixed OCO: SL 20%, TAKE_PROFIT +20% (no trailingDelta),
+  market close after 5 days. Open trades keep the OCO stored at their entry.
+* Each new trade is 0.98 × total BTC equity / 6. Equity includes marked open alts.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from binance_btc_bot.config_loader import (
     PRODUCTION_CROSS_SOURCE,
     PRODUCTION_MAX_LOSS,
     PRODUCTION_MAX_TRADES,
+    PRODUCTION_TOTAL_CAP,
     PRODUCTION_SIGNAL,
     PRODUCTION_STRATEGY,
     load_config,
@@ -54,11 +58,28 @@ from binance_btc_bot.strategy.trails import get_strategy
 
 logger = logging.getLogger(__name__)
 
+
+def _refresh_sizing_equity(engine: Any) -> tuple[Any, float]:
+    """Total BTC equity for the next new trade, including marked open positions.
+
+    Called again immediately before each entry so two signals in one pass cannot
+    both spend the same free BTC.
+    """
+    from binance_btc_bot.accounting.equity import alt_prices_from_btc_book, compute_equity_btc
+
+    acct = engine.exchange.get_account()
+    btc_usdt = float(engine.exchange.get_price("BTCUSDT"))
+    book = getattr(getattr(engine, "market", None), "book", None)
+    prices = getattr(book, "prices", {}) if book is not None else {}
+    alts = alt_prices_from_btc_book(prices, getattr(engine, "universe", ()) or ())
+    eq = compute_equity_btc(acct, btc_usdt=btc_usdt, alt_prices_btc=alts)
+    return eq, btc_usdt
+
 LIVE3_MAX = PRODUCTION_MAX_TRADES
 LIVE3_ALLOC = PRODUCTION_ALLOC
-LIVE3_TOTAL_CAP = 1.0  # 6 × 16.66% = 99.96% fits under 100%
+LIVE3_TOTAL_CAP = PRODUCTION_TOTAL_CAP  # 0.98; the other 2% of equity stays undeployed
 LIVE3_THRESHOLD = 0.65
-LIVE3_RISK = PRODUCTION_MAX_LOSS  # 16.66% × 25% F4H SL
+LIVE3_RISK = PRODUCTION_MAX_LOSS  # (0.98/6) × 20% F4H stop
 LIVE3_PREVIOUS_MAX = 4  # prior TRN4 cap (for one-shot CONFIG UPDATED notify)
 LIVE3_STRATEGY = PRODUCTION_STRATEGY
 LIVE3_STRATEGY_GEOM = FROZEN_STRATEGIES[LIVE3_STRATEGY]
@@ -1093,8 +1114,6 @@ class Live3Session:
             logger.warning("live3 heartbeat write failed: %s", scrub_exception(e))
 
     def _run_loop(self, engine: Any, score_provider: Any, out: Live3ArmReport) -> None:
-        from binance_btc_bot.accounting.equity import compute_equity_btc
-
         last_score: dict[str, float] = {}
         last_reconcile = 0.0
         self._persist_heartbeat(engine, out, running=True)
@@ -1165,9 +1184,7 @@ class Live3Session:
                 continue
 
             try:
-                acct = engine.exchange.get_account()
-                btc_usdt = float(engine.exchange.get_price("BTCUSDT"))
-                eq_snap = compute_equity_btc(acct, btc_usdt=btc_usdt)
+                eq_snap, btc_usdt = _refresh_sizing_equity(engine)
                 equity_btc = float(eq_snap.trading_capital_btc)
                 available_btc = float(eq_snap.available_btc)
             except Exception as e:  # noqa: BLE001
@@ -1231,6 +1248,18 @@ class Live3Session:
                     break
 
                 px = float(engine.market.book.get(sym) or 0)
+                try:
+                    eq_snap, btc_usdt = _refresh_sizing_equity(engine)
+                    equity_btc = float(eq_snap.trading_capital_btc)
+                    available_btc = float(eq_snap.available_btc)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("pre-entry equity refresh failed: %s", scrub_exception(e))
+                    if decision.reservation_id and engine.portfolio:
+                        try:
+                            engine.portfolio.release(decision.reservation_id)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    continue
                 open_exposure = max(
                     0.0,
                     engine.portfolio.allocated_pct() - engine.portfolio.allocation_per_trade,
@@ -1287,10 +1316,7 @@ class Live3Session:
                 # lifecycle-computed portfolio_after from slots/equity).
                 if life.ok and protected:
                     try:
-                        acct2 = engine.exchange.get_account()
-                        eq2 = compute_equity_btc(
-                            acct2, btc_usdt=float(engine.market.book.get("BTCUSDT") or btc_usdt)
-                        )
+                        eq2, _btc_usdt_after = _refresh_sizing_equity(engine)
                         out.events.append(
                             f"PORTFOLIO_AFTER:{sym}:equity={float(eq2.trading_capital_btc):.8f}"
                             f":slots={engine.portfolio.slots_used()}"

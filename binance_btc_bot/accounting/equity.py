@@ -25,9 +25,10 @@ Definitions used by the bot (Stage-6 readiness):
 
   trading_capital_btc
       = total_equity_btc
-      Used for allocation (12.5%) and risk ceiling (0.5%) sizing.
-      Intentionally NOT equal to available_btc alone: locked inventory and
-      stablecoin reserves count toward risk budget / allocation base.
+      Used for new-trade sizing: notional = 0.98 × total_equity_btc / 6.
+      Intentionally NOT equal to available_btc alone: locked BTC, stablecoin
+      reserves, and mapped ALT inventory (open positions, marked in BTC) count.
+      available_btc only caps the order so spot cannot spend BTC already in a position.
 
 FORBIDDEN:
   Using available USDT (or any single stablecoin) as total account equity.
@@ -41,6 +42,27 @@ from typing import Any, Mapping
 from binance_btc_bot.exchange.base import AccountSnapshot
 
 STABLES = frozenset({"USDT", "USDC", "FDUSD", "BUSD", "TUSD", "DAI"})
+
+
+def alt_prices_from_btc_book(prices: Mapping[str, float], btc_pairs) -> dict[str, float]:
+    """Map base asset → ALT/BTC last price from a book of ``ETHBTC``-style symbols.
+
+    Spot sizing must mark open alt balances back into BTC. Without this, equity
+    collapses to leftover free BTC and the next trade is sized off cash that
+    already excludes capital sitting in open positions.
+    """
+    book = {str(k).upper(): float(v) for k, v in dict(prices or {}).items()}
+    out: dict[str, float] = {}
+    for pair in btc_pairs or ():
+        sym = str(pair).upper()
+        if not sym.endswith("BTC") or len(sym) <= 3:
+            continue
+        base = sym[:-3]
+        px = book.get(sym)
+        if px is None or px <= 0:
+            continue
+        out[base] = float(px)
+    return out
 
 
 @dataclass(frozen=True)

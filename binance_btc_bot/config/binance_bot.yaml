@@ -3,12 +3,15 @@
 #
 # Canonical identity (HTF4H research, htf_4h/):
 #   E2 signed S on 4h ALT/BTC bars (built from 1m legs), 15m factor lookbacks (x16 in time)
-#   + NEW_CROSS >= 0.65 on a closed 4h bar + F4H exit (SL 25% / TP 30% / 5-day time exit)
-#   + Nmax=6 × 16.66% + 2h same-symbol cooldown + no weekend entry blackout
+#   + NEW_CROSS >= 0.65 on a closed 4h bar
+#   + NEW trades: F4H SL 20% / TP 20% / 5-day time exit (open trades keep their entry OCO)
+#   + each new trade = 0.98 × total BTC equity / 6, recalculated from the account
+#   + 2% of equity stays undeployed + 2h same-symbol cooldown + no weekend entry blackout
 # Mirror / discovery pointer: configs/live_production.yaml
+# Operator rule: binance_btc_bot/docs/COMPOUNDING_SIZE.md
 
 production:
-  config_version: "F4H_X16_S65_N6_v1"
+  config_version: "F4H_X16_S65_N6_C98_v1"
   validated_strategy: F4H
   entry_profile: e2
   threshold: 0.65
@@ -16,7 +19,7 @@ production:
   late_entry: false
   selector: null
   fingerprint_window: "backtest 2023-10-01 → 2026-09-24 (36 months, 1m exit walk, 0.1%/side fees)"
-  fingerprint_note: "F4H x16 S65 N=6 × 1/6 — +750% / DD -30.9% (+521% / DD -34.9% with 0.22pp live gap)"
+  fingerprint_note: "Entry is the F4H x16 S65 research book (+750% / DD -30.9% at SL25/TP30). Live new trades use SL20/TP20 and size 0.98×equity/6."
 
 exchange:
   name: binance
@@ -34,7 +37,7 @@ exchange:
 
 live:
   enabled: false          # HARD DEFAULT — never auto-enable
-  strategy: F4H           # 4h E2 S>=0.65 entry + F4H exits (25% SL / 30% TP / 5-day time exit)
+  strategy: F4H           # 4h E2 S>=0.65 entry + new-trade F4H exits (20% SL / 20% TP / 5-day time exit)
   selector: null
   dry_run: true
   max_open_positions: 6
@@ -42,17 +45,22 @@ live:
 
 portfolio:
   max_simultaneous_trades: 6
-  allocation_per_trade: 0.1666 # 16.66% of trading equity per trade (~1/6)
-  max_total_allocation: 1.0    # 6 × 16.66% = 99.96%
+  # 0.98 / 6. Target notional of a NEW trade = this fraction × total BTC equity.
+  # Existing positions are not resized.
+  allocation_per_trade: 0.16333333333333333
+  max_total_allocation: 0.98   # 6 × (0.98/6) = 0.98; the other 2% stays as BTC buffer
   one_position_per_symbol: true
 
 risk:
-  max_loss_per_trade: 0.04165 # 4.165% equity = 16.66% × 25% F4H SL
-  max_allocation_pct: 0.1666
-  max_aggregate_exposure: 1.0
+  # Planned loss if the 20% stop fills on a full-size new trade: (0.98/6) × 0.20.
+  # This is a loss budget, not a 0.5% stop. The old T1 0.5% ceiling would shrink
+  # every trade to 2.5% of equity and would ignore the 0.98/6 rule.
+  max_loss_per_trade: 0.03266666666666667
+  max_allocation_pct: 0.16333333333333333
+  max_aggregate_exposure: 0.98
   no_leverage: true
   stale_data_max_age_sec: 30
-  fee_buffer_pct: 0.002
+  fee_buffer_pct: 0.0          # the undeployed 2% is the buffer; do not haircut the formula again
 
 universe:
   quote_execution: BTC
@@ -162,11 +170,11 @@ strategies:
     arm_sl_activation_trail: 0.05
     activation: 0.04
     trail_distance: 0.005
-  # HTF4H winner — fixed OCO: STOP_LOSS -25% + TAKE_PROFIT +30% (trail 0 = no trailingDelta),
-  # market close after max_hold_hours.
+  # New F4H entries — fixed OCO: STOP_LOSS -20% + TAKE_PROFIT +20% (trail 0 = no trailingDelta),
+  # market close after max_hold_hours. Open trades keep the OCO they were entered with.
   F4H:
-    arm_sl_activation_trail: 0.25
-    activation: 0.30
+    arm_sl_activation_trail: 0.20
+    activation: 0.20
     trail_distance: 0.0
     max_hold_hours: 120
 
@@ -266,7 +274,7 @@ safety_manager:
   reset_counter_on_win: true      # trailing/TP exit resets the SL counter to 0
   sl_cooldown_minutes: 0          # optional pause after 1 SL (0 = disabled)
   # Defensive mode trigger: >= defensive_loss_count of defensive_min_open open positions <= defensive_loss_pct.
-  # OFF for F4H: its -2%/-3% tighten/exit levels would cut 25%-SL positions on normal 4h noise.
+  # OFF for F4H: its -2%/-3% tighten/exit levels would cut 20%-SL positions on normal 4h noise.
   defensive_enabled: false
   defensive_min_open: 4
   defensive_loss_count: 3

@@ -1,4 +1,9 @@
-"""Position sizing — allocation ≤ portfolio cap AND planned loss ≤ 0.5% equity.
+"""Position sizing — allocation ≤ portfolio cap AND planned loss ≤ the stop budget.
+
+New F4H trades target ``0.98 × total BTC equity / 6``. The planned-loss budget is
+that notional times the hard stop (20%), so the stop limit and the allocation
+formula describe the same size. ``available_btc`` only prevents spending BTC
+that is already in an open position. It is not the sizing base.
 
 Rounding (LOT_SIZE / step) must never push actual allocation above the requested
 allocation fraction of trading equity.

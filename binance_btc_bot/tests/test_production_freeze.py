@@ -82,8 +82,8 @@ def test_production_config_loads_and_matches_freeze():
     assert cfg["live"]["selector"] in (None, "null", "")
     assert PRODUCTION_STRATEGY == "F4H"
     f4h = get_strategy("F4H", cfg["strategies"])
-    assert f4h.arm_sl_activation_trail == pytest.approx(0.25)
-    assert f4h.activation == pytest.approx(0.30)
+    assert f4h.arm_sl_activation_trail == pytest.approx(0.20)
+    assert f4h.activation == pytest.approx(0.20)
     assert f4h.trail_distance_bips == 0 and f4h.fixed_take_profit
     assert f4h.max_hold_hours == pytest.approx(120)
     fp = cfg["_production_fingerprint"]
@@ -92,7 +92,8 @@ def test_production_config_loads_and_matches_freeze():
     assert fp["lookback_bars"] == 400
     assert fp["cross_source"] == "BAR" and fp["same_symbol_cooldown_minutes"] == 120
     assert cfg["safety_manager"]["defensive_enabled"] is False
-    assert float(cfg["risk"]["max_loss_per_trade"]) == pytest.approx(PRODUCTION_ALLOC * 0.25)
+    assert float(cfg["risk"]["max_loss_per_trade"]) == pytest.approx(PRODUCTION_ALLOC * 0.20)
+    assert float(cfg["portfolio"]["max_total_allocation"]) == pytest.approx(0.98)
     assert int(cfg["portfolio"]["max_simultaneous_trades"]) == PRODUCTION_MAX_TRADES
     assert float(cfg["portfolio"]["allocation_per_trade"]) == pytest.approx(PRODUCTION_ALLOC)
     assert (cfg.get("production") or {}).get("config_version") == PRODUCTION_CONFIG_VERSION

@@ -16,18 +16,26 @@ REPO_ROOT = PACKAGE_ROOT.parent
 DEFAULT_CONFIG_PATH = PACKAGE_ROOT / "config" / "binance_bot.yaml"
 PRODUCTION_POINTER_PATH = REPO_ROOT / "configs" / "live_production.yaml"
 
-# Frozen production identity — HTF4H research (htf_4h/, 3-year backtest 2023-10 → 2026-09):
+# Frozen production identity — HTF4H entry (htf_4h/, 3-year backtest 2023-10 → 2026-09)
+# with the 2026-12-17 live size/exit update:
 #   E2 signed S on 4h ALT/BTC bars built from 1m legs, factor lookbacks of the 15m score (x16 in time),
-#   NEW_CROSS >= 0.65 on a closed 4h bar (previous bar < 0.65), F4H exits (SL 25% / TP 30% / 5-day
-#   time exit), Nmax=6 at 1/6 of equity, 2h same-symbol cooldown, no weekend entry blackout.
-PRODUCTION_CONFIG_VERSION = "F4H_X16_S65_N6_v1"
+#   NEW_CROSS >= 0.65 on a closed 4h bar (previous bar < 0.65), F4H exits on NEW trades
+#   (SL 20% / TP 20% / 5-day time exit), Nmax=6, each new trade = 0.98 * total BTC equity / 6,
+#   2h same-symbol cooldown, no weekend entry blackout.
+# The published +750% / −30.9% fingerprint is the prior SL 25% / TP 30% / full 1/6 research,
+# not a backtest of this 20/20 compounding book.
+PRODUCTION_CONFIG_VERSION = "F4H_X16_S65_N6_C98_v1"
 PRODUCTION_STRATEGY = "F4H"
 PRODUCTION_ENTRY_PROFILE = "e2"
 PRODUCTION_THRESHOLD = 0.65
 PRODUCTION_LATE_ENTRY = False
 PRODUCTION_MAX_TRADES = 6
-PRODUCTION_ALLOC = 0.1666
-PRODUCTION_MAX_LOSS = 0.04165  # 16.66% allocation × 25% F4H SL
+PRODUCTION_DEPLOY_FRACTION = 0.98  # 2% of total BTC equity stays undeployed
+PRODUCTION_ALLOC = PRODUCTION_DEPLOY_FRACTION / PRODUCTION_MAX_TRADES  # 0.98 / 6
+PRODUCTION_EXIT_SL = 0.20
+PRODUCTION_EXIT_TP = 0.20
+PRODUCTION_MAX_LOSS = PRODUCTION_ALLOC * PRODUCTION_EXIT_SL  # planned loss at the 20% stop
+PRODUCTION_TOTAL_CAP = PRODUCTION_DEPLOY_FRACTION
 PRODUCTION_CROSS_SOURCE = "BAR"
 PRODUCTION_COOLDOWN_MIN = 120
 PRODUCTION_SIGNAL = {
@@ -59,8 +67,9 @@ FROZEN_STRATEGIES = {
     "W2": (0.05, 0.04, 0.02),
     # TRN4 = SL 5% / act 4% / trail 0.5% (trailingDelta 50 BIPS).
     "TRN4": (0.05, 0.04, 0.005),
-    # F4H = HTF4H winner: SL 25% / fixed TP 30% (trail 0 = no trailingDelta) + 5-day time exit.
-    "F4H": (0.25, 0.30, 0.0),
+    # F4H new entries: SL 20% / fixed TP 20% (trail 0 = no trailingDelta) + 5-day time exit.
+    # Open trades keep the stop and target stored on the trade at entry.
+    "F4H": (PRODUCTION_EXIT_SL, PRODUCTION_EXIT_TP, 0.0),
 }
 FROZEN_MAX_HOLD_HOURS = {"F4H": 120.0}
 
@@ -153,15 +162,33 @@ def _validate_config(cfg: dict[str, Any]) -> None:
         "total_planned_allocation": portfolio.total_planned_allocation,
     }
 
+    if abs(float(portfolio.allocation_per_trade) - PRODUCTION_ALLOC) > 1e-12:
+        raise ValueError(
+            f"portfolio.allocation_per_trade must be {PRODUCTION_ALLOC} "
+            f"({PRODUCTION_DEPLOY_FRACTION} / {PRODUCTION_MAX_TRADES})"
+        )
+    if abs(float(portfolio.max_total_allocation) - PRODUCTION_TOTAL_CAP) > 1e-12:
+        raise ValueError(
+            f"portfolio.max_total_allocation must be {PRODUCTION_TOTAL_CAP} "
+            "(2% of total BTC equity stays undeployed)"
+        )
+
     risk = cfg.get("risk") or {}
     max_loss = float(risk.get("max_loss_per_trade", PRODUCTION_MAX_LOSS))
     if abs(max_loss - PRODUCTION_MAX_LOSS) > 1e-12:
         raise ValueError(
-            f"risk.max_loss_per_trade must be {PRODUCTION_MAX_LOSS} ({PRODUCTION_ALLOC} allocation × F4H 25% SL)"
+            f"risk.max_loss_per_trade must be {PRODUCTION_MAX_LOSS} "
+            f"({PRODUCTION_ALLOC} allocation × F4H {PRODUCTION_EXIT_SL:.0%} SL)"
+        )
+    fee_buffer = float(risk.get("fee_buffer_pct", 0.0) or 0.0)
+    if abs(fee_buffer) > 1e-12:
+        raise ValueError(
+            "risk.fee_buffer_pct must be 0; the undeployed 2% of equity is the operational buffer"
         )
     risk = dict(risk)
     risk["max_allocation_pct"] = portfolio.allocation_per_trade
     risk["max_aggregate_exposure"] = portfolio.max_total_allocation
+    risk["fee_buffer_pct"] = 0.0
     cfg["risk"] = risk
 
     entry = cfg.get("entry") or {}

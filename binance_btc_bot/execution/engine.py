@@ -38,6 +38,14 @@ from binance_btc_bot.strategy.entries import LiveEntryEngine
 from binance_btc_bot.strategy.entry_blackout import EntryBlackout
 from binance_btc_bot.strategy.provider import StrategyProvider, build_strategy_provider
 
+
+def _configured_fee_buffer(risk: dict[str, Any] | None) -> float:
+    """Honor an explicit 0. ``0 or 0.002`` would put the haircut back on."""
+    raw = (risk or {}).get("fee_buffer_pct", 0.0)
+    if raw is None or raw == "":
+        return 0.0
+    return float(raw)
+
 logger = logging.getLogger(__name__)
 
 ScoreProvider = Callable[[str, dict[str, Any]], float | None]
@@ -216,7 +224,7 @@ class BinanceBotEngine:
             max_loss_per_trade=float(risk.get("max_loss_per_trade") or 0.005),
             max_allocation_pct=float(self.portfolio.allocation_per_trade),
             max_aggregate_exposure=float(self.portfolio.max_total_allocation),
-            fee_buffer_pct=float(risk.get("fee_buffer_pct") or 0.002),
+            fee_buffer_pct=_configured_fee_buffer(risk),
             notifications=self.notifications,
             live_enabled=self.live_enabled,
             dry_run=self.dry_run,
@@ -236,7 +244,7 @@ class BinanceBotEngine:
             max_loss_per_trade=float(risk.get("max_loss_per_trade") or 0.005),
             max_allocation_pct=float(self.portfolio.allocation_per_trade),
             max_aggregate_exposure=float(self.portfolio.max_total_allocation),
-            fee_buffer_pct=float(risk.get("fee_buffer_pct") or 0.002),
+            fee_buffer_pct=_configured_fee_buffer(risk),
         )
         self._init_safety_manager(db_path)
         self.user_stream = UserDataStream(
@@ -447,7 +455,7 @@ class BinanceBotEngine:
             max_allocation_pct=float(self.portfolio.allocation_per_trade),
             open_exposure_pct=self.portfolio.allocated_pct(),
             max_aggregate_exposure=float(self.portfolio.max_total_allocation),
-            fee_buffer_pct=float((self.cfg.get("risk") or {}).get("fee_buffer_pct") or 0.002),
+            fee_buffer_pct=_configured_fee_buffer(self.cfg.get("risk") or {}),
         )
         return EngineReport("stage4_risk", size.ok, {**size.__dict__, "strategy": strategy.key})
 

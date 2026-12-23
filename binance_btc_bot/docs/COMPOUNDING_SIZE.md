@@ -2,6 +2,8 @@
 
 Live identity: `F4H_X16_S65_N6_C98_v1`.
 
+How to start, stop, and restart the process on the live machine: [`OPERATOR_GUIDE.md`](OPERATOR_GUIDE.md).
+
 Authoritative runtime file: `binance_btc_bot/config/binance_bot.yaml`.
 This file is the rule. The other machine should pull this repo and use this version. Do not re-introduce a fixed 0.001 BTC ticket or the old 25% / 30% exit on new trades.
 
